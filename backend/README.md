@@ -17,27 +17,30 @@ Express.js backend for a crowdsourced civic issue reporting and resolution platf
 - Node.js 18+
 - MongoDB instance (local or hosted)
 
-## Environment Setup
+## Environment & Security
 
-Create a `.env` file based on the provided template:
+**Important:** Environment variables are intentionally excluded from this repository for security reasons. This project is for code demonstration and academic submission only, not deployment-ready without proper configuration.
 
-```
-cp .env.example .env
-```
+To run this project locally:
 
-Populate the variables:
+1. Create a `.env` file based on the provided template:
+   ```bash
+   cp .env.example .env
+   ```
 
-```
-MONGO_URI=mongodb+srv://amitanshupattnaik:<db_password>@cluster0.jzungfw.mongodb.net/?appName=Cluster0
-JWT_SECRET=replace-me
-PORT=4000
-CLOUDINARY_CLOUD_NAME=<your-cloud-name>
-CLOUDINARY_API_KEY=<your-api-key>
-CLOUDINARY_API_SECRET=<your-api-secret>
-# Optional: override default upload folder (defaults to "civic-issues")
-# CLOUDINARY_UPLOAD_FOLDER=my-folder
-HUGGINGFACE_API_KEY=<your-hf-token>
-```
+2. Populate the variables with your own credentials:
+   ```
+   MONGODB_URI=
+   JWT_SECRET=
+   PORT=4000
+   CLOUDINARY_CLOUD_NAME=
+   CLOUDINARY_API_KEY=
+   CLOUDINARY_API_SECRET=
+   CLOUDINARY_UPLOAD_FOLDER=
+   HUGGINGFACE_API_KEY=
+   ```
+
+**Never commit `.env` files or hardcode credentials in your code.**
 
 ## Install Dependencies
 

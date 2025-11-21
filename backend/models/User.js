@@ -27,6 +27,19 @@ const userSchema = new Schema(
       type: String,
       enum: ['citizen', 'admin'],
       default: 'citizen'
+    },
+    points: {
+      type: Number,
+      default: 0,
+      min: 0
+    },
+    level: {
+      type: String,
+      default: 'Citizen'
+    },
+    profileImage: {
+      type: String,
+      default: ''
     }
   },
   {

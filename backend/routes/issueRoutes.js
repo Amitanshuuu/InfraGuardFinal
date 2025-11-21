@@ -34,7 +34,7 @@ const issueBaseValidation = [
     .withMessage('Longitude must be between -180 and 180'),
   body('status')
     .optional()
-    .isIn(['Open', 'In Progress', 'Resolved'])
+    .isIn(['Open', 'Acknowledged', 'In Progress', 'Resolved'])
     .withMessage('Status is invalid')
 ];
 
@@ -57,7 +57,21 @@ router.patch(
   [
     param('id').isMongoId().withMessage('Invalid issue id'),
     body('status')
-      .isIn(['Open', 'In Progress', 'Resolved'])
+      .isIn(['Open', 'Acknowledged', 'In Progress', 'Resolved'])
+      .withMessage('Status is invalid')
+  ],
+  updateIssueStatus
+);
+
+// TEMP: added dedicated status route — verify and remove if redundant
+router.put(
+  '/:id/status',
+  authenticate,
+  authorize('admin'),
+  [
+    param('id').isMongoId().withMessage('Invalid issue id'),
+    body('status')
+      .isIn(['Open', 'Acknowledged', 'In Progress', 'Resolved'])
       .withMessage('Status is invalid')
   ],
   updateIssueStatus

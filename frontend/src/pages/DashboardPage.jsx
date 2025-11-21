@@ -2,8 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import apiClient from '../api/axios.js';
 import VoteIcon from '../components/VoteIcon.jsx';
+import getSocket from '../lib/socket.js'; // TEMP: realtime comment & status updates
+import IssueDetail from '../components/IssueDetail.jsx';
 
-const STATUS_OPTIONS = ['Open', 'In Progress', 'Resolved'];
+const STATUS_OPTIONS = ['Open', 'Acknowledged', 'In Progress', 'Resolved'];
 
 const readAuthUser = () => {
   if (typeof window === 'undefined') {
@@ -179,6 +181,29 @@ function DashboardPage() {
     };
 
     fetchIssues();
+    // Socket listener for comment additions (updates commentCount)
+    const socket = getSocket();
+    const handleCommentAdded = (payload) => {
+      if (!payload?.issueId) return;
+      setIssues((prev) =>
+        prev.map((issue) => {
+          if (issue._id !== payload.issueId) return issue;
+          const nextCount = typeof issue.commentCount === 'number' ? issue.commentCount + 1 : (issue.commentCount || 0) + 1;
+          return { ...issue, commentCount: nextCount };
+        })
+      );
+    };
+    const handleStatusUpdated = (payload) => {
+      if (!payload?.issueId) return;
+      setIssues((prev) => prev.map((issue) => (issue._id === payload.issueId ? { ...issue, status: payload.status } : issue)));
+      setSelectedIssue((prev) => (prev?._id === payload.issueId ? { ...prev, status: payload.status } : prev));
+    };
+    socket.on('issue:commentAdded', handleCommentAdded);
+    socket.on('issue:statusUpdated', handleStatusUpdated);
+    return () => {
+      socket.off('issue:commentAdded', handleCommentAdded);
+      socket.off('issue:statusUpdated', handleStatusUpdated);
+    };
   }, [userId]);
 
   useEffect(() => {
@@ -239,9 +264,10 @@ function DashboardPage() {
 
   const statusBadgeClass = useMemo(
     () => ({
-      Open: 'bg-rose-100 text-rose-800',
-      'In Progress': 'bg-amber-100 text-amber-800',
-      Resolved: 'bg-emerald-100 text-emerald-800'
+      Open: 'border border-rose-500/40 bg-rose-500/10 text-rose-200',
+      Acknowledged: 'border border-amber-500/40 bg-amber-500/10 text-amber-100',
+      'In Progress': 'border border-yellow-400/40 bg-yellow-400/10 text-yellow-100',
+      Resolved: 'border border-emerald-500/40 bg-emerald-500/10 text-emerald-100'
     }),
     []
   );
@@ -251,7 +277,7 @@ function DashboardPage() {
     setUpdatingId(issueId);
 
     try {
-      const response = await apiClient.patch(`/issues/${issueId}`, { status: nextStatus });
+      const response = await apiClient.put(`/issues/${issueId}/status`, { status: nextStatus });
       const updatedIssue = response.data;
 
       setIssues((prev) => prev.map((issue) => (issue._id === issueId ? updatedIssue : issue)));
@@ -568,20 +594,21 @@ function DashboardPage() {
                 <th className="px-6 py-3">Category</th>
                 <th className="px-6 py-3">Severity</th>
                 <th className="px-6 py-3">Votes</th>
+                <th className="px-6 py-3">Comments</th>
                 <th className="px-6 py-3">Status</th>
-                <th className="px-6 py-3">Actions</th>
+                <th className="px-6 py-3">Focus</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800 text-slate-300">
               {loading ? (
                 <tr>
-                  <td colSpan={6} className="px-6 py-10 text-center text-sm text-slate-400">
+                  <td colSpan={7} className="px-6 py-10 text-center text-sm text-slate-400">
                     Loading issues…
                   </td>
                 </tr>
               ) : issues.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-6 py-10 text-center text-sm text-slate-400">
+                  <td colSpan={7} className="px-6 py-10 text-center text-sm text-slate-400">
                     No issues available. Encourage citizens to report concerns.
                   </td>
                 </tr>
@@ -631,35 +658,27 @@ function DashboardPage() {
                         />
                       </td>
                       <td className="px-6 py-4 align-top">
+                        <span className="inline-flex rounded-full bg-slate-800 px-3 py-1 text-xs font-medium text-slate-200">
+                          {typeof issue.commentCount === 'number' ? issue.commentCount : 0}
+                        </span>
+                      </td>
+                      <td className="px-6 py-4 align-top">
                         <span className={`inline-flex rounded-full px-3 py-1 text-xs font-medium ${statusClass}`}>
                           {issue.status}
                         </span>
                       </td>
-                      <td className="px-6 py-4">
-                        <div className="flex flex-wrap gap-2">
-                          {STATUS_OPTIONS.map((option) => (
-                            <button
-                              key={option}
-                              type="button"
-                              disabled={updatingId === issue._id || issue.status === option}
-                              onClick={() => handleStatusUpdate(issue._id, option)}
-                              className={`rounded-lg border px-3 py-1 text-xs font-medium transition ${
-                                issue.status === option
-                                  ? 'border-primary bg-primary/10 text-primary'
-                                  : 'border-slate-700 text-slate-200 hover:border-primary hover:text-primary'
-                              } ${updatingId === issue._id ? 'cursor-not-allowed opacity-60' : ''}`}
-                            >
-                              {option}
-                            </button>
-                          ))}
-                          <button
-                            type="button"
-                            onClick={() => handleSelectIssue(issue)}
-                            className="rounded-lg border border-slate-700 px-3 py-1 text-xs font-medium text-slate-200 transition hover:border-primary hover:text-primary"
-                          >
-                            Focus details
-                          </button>
-                        </div>
+                      <td className="px-6 py-4 align-top">
+                        <button
+                          type="button"
+                          onClick={() => handleSelectIssue(issue)}
+                          className={`rounded-lg border px-3 py-1 text-xs font-medium transition ${
+                            selectedIssue?._id === issue._id
+                              ? 'border-primary bg-primary/10 text-primary'
+                              : 'border-slate-700 text-slate-200 hover:border-primary hover:text-primary'
+                          }`}
+                        >
+                          Focus details
+                        </button>
                       </td>
                     </tr>
                   );
@@ -671,86 +690,24 @@ function DashboardPage() {
       </section>
 
       {selectedIssue && (
-        <section className="grid gap-6 rounded-lg border border-slate-800 bg-slate-900/80 p-6 shadow-md lg:grid-cols-5">
-          <header className="lg:col-span-5 flex flex-col gap-1">
-            <h3 className="text-lg font-semibold text-slate-100">Issue details</h3>
-            <p className="text-sm text-slate-400">
-              Review attachments and quick actions for “{selectedIssue.title}”.
-            </p>
-          </header>
-
-          <article className="lg:col-span-3 space-y-4">
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Reporter</p>
-              <p className="mt-1 text-sm text-slate-200">{selectedIssue.createdBy?.name ?? 'Anonymous user'}</p>
-            </div>
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Description</p>
-              <p className="mt-1 text-sm text-slate-200">{selectedIssue.description || 'No description provided.'}</p>
-            </div>
-            <div className="flex flex-wrap gap-2 text-xs font-medium">
-              <span className="rounded-full bg-slate-200 px-3 py-1 text-slate-700">{selectedIssue.category}</span>
-              <span
-                className={`rounded-full px-3 py-1 ${
-                  selectedIssue.severity
-                    ? {
-                        low: 'bg-emerald-100 text-emerald-700',
-                        medium: 'bg-amber-100 text-amber-700',
-                        high: 'bg-rose-100 text-rose-700'
-                      }[selectedIssue.severity?.toLowerCase?.() ?? ''] ?? 'bg-slate-200 text-slate-700'
-                    : 'bg-slate-200 text-slate-700'
-                }`}
-              >
-                {selectedIssue.severity ?? 'unknown'} severity
-              </span>
-              <span className={`rounded-full px-3 py-1 ${statusBadgeClass[selectedIssue.status] ?? 'bg-slate-200 text-slate-700'}`}>
-                {selectedIssue.status}
-              </span>
-            </div>
-            <IssueVoteButtons
-              issueId={selectedIssue._id}
-              voteState={voteStates[selectedIssue._id]}
-              votes={selectedIssue.votes}
-              onVote={handleVote}
-            />
-          </article>
-
-          <aside className="lg:col-span-2 space-y-4">
-            <div className="rounded-lg border border-slate-700 bg-slate-900/70 p-4">
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Quick actions</p>
-              <div className="mt-3 flex flex-col gap-2">
-                {selectedIssue.imageUrl ? (
-                  <button
-                    type="button"
-                    onClick={() => handlePreviewImage(selectedIssue)}
-                    className="rounded-lg border border-slate-700 px-3 py-2 text-sm font-medium text-slate-200 transition hover:border-primary hover:text-primary"
-                  >
-                    View attached image
-                  </button>
-                ) : (
-                  <span className="text-xs text-slate-500">No image submitted.</span>
-                )}
-                <button
-                  type="button"
-                  onClick={() => handleViewOnMap(selectedIssue)}
-                  className="rounded-lg border border-slate-700 px-3 py-2 text-sm font-medium text-slate-200 transition hover:border-primary hover:text-primary"
-                >
-                  View location on map
-                </button>
-              </div>
-            </div>
-
-            {selectedIssue.imageUrl && (
-              <div className="rounded-lg border border-slate-700 bg-slate-900/70 p-2">
-                <img
-                  src={selectedIssue.imageUrl}
-                  alt={selectedIssue.title}
-                  className="h-40 w-full rounded-md object-cover"
-                />
-              </div>
-            )}
-          </aside>
-        </section>
+        <IssueDetail
+          issue={selectedIssue}
+          authUser={authUser}
+          statusOptions={STATUS_OPTIONS}
+          statusBadgeClass={statusBadgeClass}
+          canManageStatus={authUser?.role === 'admin'}
+          updatingId={updatingId}
+          onStatusChange={handleStatusUpdate}
+          VoteButtonsComponent={IssueVoteButtons}
+          voteProps={{
+            issueId: selectedIssue._id,
+            voteState: voteStates[selectedIssue._id],
+            votes: selectedIssue.votes,
+            onVote: handleVote
+          }}
+          onPreviewImage={handlePreviewImage}
+          onViewOnMap={handleViewOnMap}
+        />
       )}
 
       {imagePreview.url && (

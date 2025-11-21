@@ -5,6 +5,11 @@ import authRoutes from './routes/authRoutes.js';
 import issueRoutes from './routes/issueRoutes.js';
 import uploadRoutes from './routes/uploadRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
+import commentRoutes from './routes/commentRoutes.js'; // TEMP: restored by automation — verify and remove if needed
+import criticalZoneRoutes from './routes/criticalZoneRoutes.js';
+import analyticsRoutes from './routes/analyticsRoutes.js';
+import userRoutes from './routes/userRoutes.js';
+import gamificationRoutes from './routes/gamificationRoutes.js';
 import { errorHandler } from './middleware/errorHandler.js';
 
 const app = express();
@@ -45,8 +50,13 @@ app.get('/health', (_req, res) => {
 
 app.use('/api/auth', authRoutes);
 app.use('/api/issues', issueRoutes);
+app.use('/api/comments', commentRoutes); // TEMP: comments feature route
+app.use('/api/critical-zones', criticalZoneRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/analytics', analyticsRoutes);
+app.use('/api/user', userRoutes);
+app.use('/api/gamification', gamificationRoutes);
 
 app.use((req, res) => {
   res.status(404).json({ message: 'Not Found' });

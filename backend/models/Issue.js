@@ -48,7 +48,7 @@ const issueSchema = new Schema(
     },
     status: {
       type: String,
-      enum: ['Open', 'In Progress', 'Resolved'],
+      enum: ['Open', 'Acknowledged', 'In Progress', 'Resolved'],
       default: 'Open',
       index: true
     },
@@ -72,5 +72,20 @@ const issueSchema = new Schema(
     timestamps: { createdAt: 'createdAt', updatedAt: 'updatedAt' }
   }
 );
+
+// Pre-save hook to ensure votes structure is always correct
+issueSchema.pre('save', function (next) {
+  if (!this.votes || Array.isArray(this.votes)) {
+    this.votes = { up: [], down: [] };
+  } else {
+    if (!Array.isArray(this.votes.up)) {
+      this.votes.up = [];
+    }
+    if (!Array.isArray(this.votes.down)) {
+      this.votes.down = [];
+    }
+  }
+  next();
+});
 
 export const Issue = mongoose.model('Issue', issueSchema);

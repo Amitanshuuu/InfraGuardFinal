@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Circle, MapContainer, Marker, Popup, TileLayer, Tooltip, useMap } from 'react-leaflet';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Circle, MapContainer, Marker, Pane, Popup, TileLayer, Tooltip, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { useLocation, useNavigate } from 'react-router-dom';
 import apiClient from '../api/axios.js';
+import getSocket from '../lib/socket.js'; // TEMP: realtime comment counts
 import VoteIcon from '../components/VoteIcon.jsx';
+import CriticalZoneLayer from '../components/CriticalZoneLayer.jsx';
 
 const mapContainerClass = 'h-[70vh] w-full rounded-lg border border-slate-800 overflow-hidden shadow-md';
 
@@ -30,6 +32,7 @@ const mapStyles = `
 
 const statusPalette = {
   Open: '#f87171',
+  Acknowledged: '#fbbf24',
   'In Progress': '#facc15',
   Resolved: '#34d399'
 };
@@ -42,7 +45,8 @@ const severityPalette = {
 
 const statusLabelClass = {
   Open: 'bg-rose-100 text-rose-800',
-  'In Progress': 'bg-amber-100 text-amber-800',
+  Acknowledged: 'bg-amber-100 text-amber-800',
+  'In Progress': 'bg-yellow-100 text-yellow-800',
   Resolved: 'bg-emerald-100 text-emerald-800'
 };
 
@@ -50,6 +54,8 @@ const markerCache = new Map();
 
 const MAX_CLUSTER_DISTANCE_METERS = 100;
 const BASE_CLUSTER_RADIUS = 120;
+const CRITICAL_ZONE_RADIUS_METERS = 200;
+const ZONE_MERGE_DISTANCE_METERS = 50;
 
 const hasValidCoordinates = (point) =>
   point && typeof point.lat === 'number' && typeof point.lng === 'number' && !Number.isNaN(point.lat) && !Number.isNaN(point.lng);
@@ -73,6 +79,13 @@ const getDistanceInMeters = (pointA, pointB) => {
 
   const angularDistance = 2 * Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine));
   return earthRadiusMeters * angularDistance;
+};
+
+const formatCoord = (value) => {
+  if (typeof value !== 'number' || Number.isNaN(value)) {
+    return '—';
+  }
+  return value.toFixed(4);
 };
 
 const clusterIssuesByProximity = (issues, maxDistanceMeters) => {
@@ -266,9 +279,13 @@ const MapAutoFit = ({ bounds, disabled }) => {
   return null;
 };
 
-const IssueMarker = ({ issue, isFocused, voteState, onVote }) => {
+const IssueMarker = ({ issue, isFocused, voteState, onVote, canManageStatus, onStatusUpdate, zoneMetadata, onFocusZone }) => {
   const markerRef = useRef(null);
   const [isHovering, setIsHovering] = useState(false);
+  const [showComments, setShowComments] = useState(false);
+  const [comments, setComments] = useState([]);
+  const [commentsLoading, setCommentsLoading] = useState(false);
+  const [commentsError, setCommentsError] = useState('');
 
   useEffect(() => {
     if (isFocused && markerRef.current) {
@@ -277,6 +294,7 @@ const IssueMarker = ({ issue, isFocused, voteState, onVote }) => {
   }, [isFocused]);
 
   const { location: issueLocation, _id, title, category, severity, status } = issue;
+  const criticalZone = zoneMetadata ?? null;
 
   if (!issueLocation?.lat || !issueLocation?.lng) {
     return null;
@@ -308,6 +326,51 @@ const IssueMarker = ({ issue, isFocused, voteState, onVote }) => {
     []
   );
 
+  const handleFocusZone = () => {
+    if (criticalZone && typeof onFocusZone === 'function') {
+      onFocusZone(criticalZone);
+    }
+  };
+
+  // Load comments lazily
+  useEffect(() => {
+    if (!showComments || !issue._id || comments.length) return;
+    let cancelled = false;
+    const load = async () => {
+      setCommentsLoading(true);
+      setCommentsError('');
+      try {
+        const response = await apiClient.get(`/comments/${issue._id}`);
+        const items = Array.isArray(response.data?.comments) ? response.data.comments : [];
+        if (!cancelled) setComments(items);
+      } catch (err) {
+        if (!cancelled) setCommentsError(err.response?.data?.message || err.message || 'Failed to load comments');
+      } finally {
+        if (!cancelled) setCommentsLoading(false);
+      }
+    };
+    load();
+    return () => { cancelled = true; };
+  }, [showComments, issue._id, comments.length]);
+
+  // Socket listener for comment additions
+  useEffect(() => {
+    if (!issue._id) return;
+    const socket = getSocket();
+    const handler = (payload) => {
+      if (!payload?.issueId || payload.issueId !== issue._id) return;
+      const incoming = payload.comment;
+      if (!incoming?. _id) return;
+      setComments((prev) => {
+        if (!showComments) return prev; // only append if list open
+        if (prev.some((c) => c._id === incoming._id)) return prev;
+        return [incoming, ...prev];
+      });
+    };
+    socket.on('issue:commentAdded', handler);
+    return () => socket.off('issue:commentAdded', handler);
+  }, [issue._id, showComments]);
+
   return (
     <Marker
       ref={markerRef}
@@ -322,7 +385,42 @@ const IssueMarker = ({ issue, isFocused, voteState, onVote }) => {
             <span className="rounded-full bg-slate-200 px-2 py-1 text-slate-700">{category}</span>
             <span className={`rounded-full px-2 py-1 ${severityClass}`}>{severity}</span>
             <span className={`rounded-full px-2 py-1 ${statusClass}`}>{status}</span>
+            <span className="rounded-full bg-slate-800 px-2 py-1 text-slate-200">💬 {typeof issue.commentCount === 'number' ? issue.commentCount : comments.length}</span>
           </div>
+          {criticalZone && (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="inline-flex items-center rounded-full border border-primary/40 bg-primary/10 px-2 py-1 font-semibold text-primary">
+                In critical zone
+              </span>
+              <span className="text-[11px] text-slate-500">Nearby reports: {criticalZone.count ?? 0}</span>
+              <button
+                type="button"
+                onClick={handleFocusZone}
+                className="rounded-full border border-primary px-2 py-0.5 text-[11px] font-semibold text-primary transition hover:bg-primary/15"
+              >
+                View zone
+              </button>
+            </div>
+          )}
+          {canManageStatus && (
+            <div className="mt-1 flex flex-wrap gap-1">
+              {['Open', 'Acknowledged', 'In Progress', 'Resolved'].map((opt) => (
+                <button
+                  key={opt}
+                  type="button"
+                  disabled={opt === status}
+                  onClick={() => onStatusUpdate(issue._id, opt)}
+                  className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold transition ${
+                    opt === status
+                      ? 'border-primary bg-primary/10 text-primary'
+                      : 'border-slate-300 text-slate-700 hover:border-primary hover:text-primary'
+                  } disabled:cursor-not-allowed disabled:opacity-60`}
+                >
+                  {opt}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="flex items-center gap-3 pt-1 text-sm text-slate-700">
             <button
               type="button"
@@ -353,6 +451,36 @@ const IssueMarker = ({ issue, isFocused, voteState, onVote }) => {
               <span>{counts.down}</span>
             </button>
           </div>
+          <button
+            type="button"
+            onClick={() => setShowComments((p) => !p)}
+            className="mt-2 rounded-lg border border-slate-300 px-2 py-1 text-xs font-medium text-slate-700 transition hover:border-primary hover:text-primary"
+          >
+            {showComments ? 'Hide comments' : 'View comments'}
+          </button>
+          {showComments && (
+            <div className="mt-2 space-y-2 max-h-40 overflow-y-auto">
+              {commentsLoading ? (
+                <p className="text-xs text-slate-500">Loading…</p>
+              ) : commentsError ? (
+                <p className="text-xs text-red-600">{commentsError}</p>
+              ) : comments.length === 0 ? (
+                <p className="text-xs text-slate-500">No comments yet.</p>
+              ) : (
+                comments.slice(0, 5).map((c) => (
+                  <div key={c._id} className="rounded border border-slate-300/50 bg-slate-100 p-2">
+                    <div className="flex justify-between text-[10px] text-slate-600 mb-1">
+                      <span className="font-semibold">{c.user?.name || 'User'}</span>
+                      <time dateTime={c.createdAt}>
+                        {new Date(c.createdAt).toLocaleDateString()} {new Date(c.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      </time>
+                    </div>
+                    <p className="text-xs text-slate-700 leading-relaxed">{c.text}</p>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
         </div>
       </Popup>
     </Marker>
@@ -361,6 +489,11 @@ const IssueMarker = ({ issue, isFocused, voteState, onVote }) => {
 
 function MapViewPage() {
   const [issues, setIssues] = useState([]);
+  const [zones, setZones] = useState([]);
+  const [zonesLoading, setZonesLoading] = useState(false);
+  const [zonesError, setZonesError] = useState('');
+  const [zonesVisible, setZonesVisible] = useState(true);
+  const [selectedZone, setSelectedZone] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [filters, setFilters] = useState(initialFilters);
@@ -375,8 +508,98 @@ function MapViewPage() {
   const locationState = useLocation();
   const navigate = useNavigate();
   const appliedFocusRef = useRef(null);
+  const zoneUpdateQueueRef = useRef([]);
+  const zoneUpdateTimerRef = useRef(null);
   const authUser = useMemo(() => readAuthUser(), []);
   const userId = extractUserId(authUser);
+
+  const mergeZones = useCallback((incomingList) => {
+    if (!Array.isArray(incomingList) || incomingList.length === 0) {
+      return;
+    }
+
+    setZones((prevZones) => {
+      const nextZones = [...prevZones];
+
+      incomingList.forEach((zone) => {
+        if (!zone?.center) {
+          return;
+        }
+
+        const { lat, lng } = zone.center;
+        if (typeof lat !== 'number' || typeof lng !== 'number' || Number.isNaN(lat) || Number.isNaN(lng)) {
+          return;
+        }
+
+        let updated = false;
+        for (let index = 0; index < nextZones.length; index += 1) {
+          const existing = nextZones[index];
+          if (!existing?.center) {
+            continue;
+          }
+          if ((existing.category || '').toLowerCase() !== (zone.category || '').toLowerCase()) {
+            continue;
+          }
+          if (getDistanceInMeters(existing.center, zone.center) <= ZONE_MERGE_DISTANCE_METERS) {
+            nextZones[index] = {
+              ...existing,
+              ...zone,
+              count: zone.count ?? existing.count ?? 0,
+              issueIds: Array.isArray(zone.issueIds) ? zone.issueIds : existing.issueIds ?? []
+            };
+            updated = true;
+            break;
+          }
+        }
+
+        if (!updated) {
+          nextZones.push(zone);
+        }
+      });
+
+      return nextZones;
+    });
+  }, []);
+
+  const processZoneQueue = useCallback(() => {
+    if (!zoneUpdateQueueRef.current.length) {
+      return;
+    }
+    mergeZones(zoneUpdateQueueRef.current);
+    zoneUpdateQueueRef.current = [];
+  }, [mergeZones]);
+
+  const scheduleZoneMerge = useCallback(
+    (zone) => {
+      if (!zone) {
+        return;
+      }
+      zoneUpdateQueueRef.current = [...zoneUpdateQueueRef.current, zone];
+      if (zoneUpdateTimerRef.current) {
+        return;
+      }
+      zoneUpdateTimerRef.current = setTimeout(() => {
+        processZoneQueue();
+        zoneUpdateTimerRef.current = null;
+      }, 250);
+    },
+    [processZoneQueue]
+  );
+
+  const fetchZones = useCallback(async () => {
+    setZonesLoading(true);
+    setZonesError('');
+    try {
+      const response = await apiClient.get('/critical-zones');
+      const items = Array.isArray(response.data?.zones) ? response.data.zones : [];
+      setZones(items);
+    } catch (err) {
+      setZonesError(err.response?.data?.message || err.message || 'Failed to load critical zones.');
+      setZones([]);
+    } finally {
+      setZonesLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     const fetchIssues = async () => {
@@ -401,7 +624,47 @@ function MapViewPage() {
     };
 
     fetchIssues();
+    // Socket listener for comment count increment
+    const socket = getSocket();
+    const handleCommentAdded = (payload) => {
+      if (!payload?.issueId) return;
+      setIssues((prev) => prev.map((issue) => issue._id === payload.issueId
+        ? { ...issue, commentCount: typeof issue.commentCount === 'number' ? issue.commentCount + 1 : (issue.commentCount || 0) + 1 }
+        : issue));
+    };
+    const handleStatusUpdated = (payload) => {
+      if (!payload?.issueId) return;
+      setIssues((prev) => prev.map((issue) => issue._id === payload.issueId ? { ...issue, status: payload.status } : issue));
+    };
+    socket.on('issue:commentAdded', handleCommentAdded);
+    socket.on('issue:statusUpdated', handleStatusUpdated);
+    return () => {
+      socket.off('issue:commentAdded', handleCommentAdded);
+      socket.off('issue:statusUpdated', handleStatusUpdated);
+    };
   }, [userId]);
+
+  useEffect(() => {
+    fetchZones();
+    return () => {
+      if (zoneUpdateTimerRef.current) {
+        clearTimeout(zoneUpdateTimerRef.current);
+        zoneUpdateTimerRef.current = null;
+      }
+      zoneUpdateQueueRef.current = [];
+    };
+  }, [fetchZones]);
+
+  useEffect(() => {
+    const socket = getSocket();
+    const handleCriticalZoneDetected = (zone) => {
+      scheduleZoneMerge(zone);
+    };
+    socket.on('issue:criticalZoneDetected', handleCriticalZoneDetected);
+    return () => {
+      socket.off('issue:criticalZoneDetected', handleCriticalZoneDetected);
+    };
+  }, [scheduleZoneMerge]);
 
   useEffect(() => {
     if (!showPredicted) {
@@ -556,6 +819,82 @@ function MapViewPage() {
   const targetLocation = focusIssue?.location ?? focusMeta?.coordinates ?? null;
   const targetLat = targetLocation?.lat;
   const targetLng = targetLocation?.lng;
+
+  const zoneLookup = useMemo(() => {
+    const lookup = new Map();
+    zones.forEach((zone) => {
+      if (!Array.isArray(zone?.issueIds)) {
+        return;
+      }
+      zone.issueIds.forEach((issueId) => {
+        if (issueId) {
+          lookup.set(issueId, zone);
+        }
+      });
+    });
+    return lookup;
+  }, [zones]);
+
+  const focusZoneOnMap = useCallback(
+    (zone) => {
+      if (!zone?.center) {
+        return;
+      }
+      setZonesVisible(true);
+      setSelectedZone(zone);
+      if (mapInstance) {
+        mapInstance.flyTo([zone.center.lat, zone.center.lng], 15, { duration: 0.9 });
+      }
+      if (Array.isArray(zone.issueIds) && zone.issueIds.length > 0) {
+        setFocusIssueId(zone.issueIds[0]);
+      }
+      setFocusMeta({
+        coordinates: zone.center,
+        title: `${zone.category ?? 'Critical zone'}`
+      });
+    },
+    [mapInstance]
+  );
+
+  useEffect(() => {
+    const zoneState = locationState.state?.focusZone;
+    if (!zoneState || !zoneState.center) {
+      return;
+    }
+
+    const { center, category } = zoneState;
+    const hasLat = typeof center.lat === 'number' && !Number.isNaN(center.lat);
+    const hasLng = typeof center.lng === 'number' && !Number.isNaN(center.lng);
+    if (!hasLat || !hasLng) {
+      return;
+    }
+
+    const zoneKey = `zone:${category ?? 'unknown'}:${center.lat.toFixed(6)}:${center.lng.toFixed(6)}`;
+    if (appliedFocusRef.current === zoneKey) {
+      return;
+    }
+
+    appliedFocusRef.current = zoneKey;
+    focusZoneOnMap(zoneState);
+  }, [focusZoneOnMap, locationState.state]);
+
+  const handleDismissZone = useCallback(() => {
+    setSelectedZone(null);
+  }, []);
+
+  const selectedZoneIssues = useMemo(() => {
+    if (!selectedZone || !Array.isArray(selectedZone.issueIds)) {
+      return [];
+    }
+    const lookup = new Map();
+    issues.forEach((issue) => {
+      lookup.set(issue._id, issue);
+    });
+    return selectedZone.issueIds
+      .map((id) => lookup.get(id))
+      .filter(Boolean)
+      .slice(0, 5);
+  }, [issues, selectedZone]);
 
   useEffect(() => {
     if (!mapInstance || !targetLat || !targetLng) {
@@ -733,6 +1072,17 @@ function MapViewPage() {
               />
               Show predicted hotspots
             </label>
+            <button
+              type="button"
+              onClick={() => setZonesVisible((prev) => !prev)}
+              className={`rounded-lg border px-3 py-2 text-xs font-semibold uppercase tracking-wide transition ${
+                zonesVisible
+                  ? 'border-primary bg-primary/10 text-primary hover:bg-primary/20'
+                  : 'border-slate-700 bg-slate-900/70 text-slate-200 hover:border-primary hover:text-primary'
+              }`}
+            >
+              {zonesVisible ? 'Hide critical zones' : 'Show critical zones'}
+            </button>
           </div>
         </div>
       </header>
@@ -740,6 +1090,18 @@ function MapViewPage() {
       {error && (
         <div className="rounded-lg border border-red-500/20 bg-red-500/10 px-4 py-3 text-sm text-red-200 shadow-md shadow-red-900/10">
           {error}
+        </div>
+      )}
+
+      {zonesError && (
+        <div className="rounded-lg border border-rose-500/20 bg-rose-500/10 px-4 py-2 text-xs text-rose-200">
+          {zonesError}
+        </div>
+      )}
+
+      {zonesLoading && (
+        <div className="rounded-lg border border-slate-800 bg-slate-900/70 px-4 py-2 text-xs text-slate-400">
+          Loading critical zones…
         </div>
       )}
 
@@ -784,6 +1146,17 @@ function MapViewPage() {
               url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
             />
             <MapAutoFit bounds={bounds} disabled={Boolean(targetLat && targetLng)} />
+            {zonesVisible && zones.length > 0 && (
+              <Pane name="criticalZones" style={{ zIndex: 450, pointerEvents: 'auto' }}>
+                <CriticalZoneLayer
+                  zones={zones}
+                  onZoneClick={(zone) => {
+                    focusZoneOnMap(zone);
+                  }}
+                  radiusMeters={CRITICAL_ZONE_RADIUS_METERS}
+                />
+              </Pane>
+            )}
             {densityClusters.map((cluster) => {
               const radius = BASE_CLUSTER_RADIUS + Math.max(0, cluster.size - 2) * 25;
               const key = `${cluster.category}-${cluster.center.lat.toFixed(6)}-${cluster.center.lng.toFixed(6)}`;
@@ -814,11 +1187,61 @@ function MapViewPage() {
                 isFocused={issue._id === focusIssueId}
                 voteState={voteStates[issue._id]}
                 onVote={handleVote}
+                canManageStatus={authUser?.role === 'admin'}
+                onStatusUpdate={async (id, nextStatus) => {
+                  try {
+                    const response = await apiClient.put(`/issues/${id}/status`, { status: nextStatus });
+                    const updated = response.data;
+                    setIssues((prev) => prev.map((it) => (it._id === id ? updated : it)));
+                  } catch (err) {
+                    setError(err.response?.data?.message || err.message || 'Unable to update status.');
+                  }
+                }}
+                zoneMetadata={zoneLookup.get(issue._id)}
+                onFocusZone={focusZoneOnMap}
               />
             ))}
           </MapContainer>
         )}
       </div>
+
+      {selectedZone && (
+        <aside className="rounded-lg border border-primary/30 bg-slate-900/80 p-5 shadow-md shadow-primary/10">
+          <header className="mb-3 flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-primary/70">Critical zone</p>
+              <h2 className="text-lg font-semibold text-slate-100">{selectedZone.category ?? 'Unknown category'}</h2>
+              <p className="text-xs text-slate-500">
+                Center: {formatCoord(selectedZone.center?.lat)}, {formatCoord(selectedZone.center?.lng)} · Reports: {selectedZone.count ?? 0}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleDismissZone}
+              className="rounded-lg border border-primary px-3 py-1 text-xs font-semibold text-primary transition hover:bg-primary/15"
+            >
+              Close
+            </button>
+          </header>
+          <div className="space-y-2 text-sm text-slate-200">
+            <p className="text-xs text-slate-400">Top nearby issues:</p>
+            {selectedZoneIssues.length === 0 ? (
+              <p className="text-xs text-slate-500">Issue titles will appear once loaded or reported.</p>
+            ) : (
+              <ul className="list-disc space-y-1 pl-5 text-xs text-slate-200">
+                {selectedZoneIssues.map((item) => (
+                  <li key={item._id} className="truncate">
+                    {item.title ?? 'Untitled issue'}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="text-[11px] text-slate-500">
+              Tip: use the toggle above to hide overlays if markers become difficult to select.
+            </p>
+          </div>
+        </aside>
+      )}
     </section>
   );
 }

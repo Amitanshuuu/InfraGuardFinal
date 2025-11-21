@@ -41,3 +41,5 @@ export const authorize = (...roles) => (req, res, next) => {
 };
 
 export const checkRole = (role) => authorize(role);
+
+export const verifyAdmin = authorize('admin');

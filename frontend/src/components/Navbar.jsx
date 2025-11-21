@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
+import NotificationToggle from './NotificationToggle.jsx';
+import NotificationTestButton from './NotificationTestButton.jsx';
+import NotificationCenter from './NotificationCenter.jsx';
 
 const readAuth = () => {
   if (typeof window === 'undefined') {
@@ -35,7 +38,9 @@ const getLinkClass = (isActive) => {
 const NAV_ITEMS = [
   { label: 'Report', to: '/report', roles: ['citizen'] },
   { label: 'Map', to: '/map', roles: ['citizen', 'admin'] },
-  { label: 'Dashboard', to: '/dashboard', roles: ['admin'] }
+  { label: 'Leaderboard', to: '/leaderboard', roles: ['citizen', 'admin'] },
+  { label: 'Dashboard', to: '/dashboard', roles: ['admin'] },
+  { label: 'Analytics', to: '/analytics', roles: ['admin'] }
 ];
 
 function Navbar() {
@@ -69,6 +74,7 @@ function Navbar() {
 
     return [
       ...filtered.map((item) => ({ ...item, type: 'link' })),
+      { label: 'Profile', to: '/profile', type: 'link', roles: ['citizen', 'admin'] },
       { label: 'Logout', type: 'button' }
     ];
   }, [auth]);
@@ -101,6 +107,13 @@ function Navbar() {
         </div>
 
         <div className="hidden items-center gap-3 lg:flex">
+          {auth.token && (
+            <>
+              <NotificationCenter />
+              <NotificationToggle />
+              <NotificationTestButton />
+            </>
+          )}
           {navLinks.map((item) =>
             item.type === 'button' ? (
               <button
@@ -148,6 +161,12 @@ function Navbar() {
       {isOpen && (
         <div className="border-t border-slate-800 bg-slate-900/95 px-6 py-4 shadow-md lg:hidden">
           <div className="flex flex-col gap-3 text-sm">
+            {auth.token && (
+              <div className="flex flex-wrap gap-2 pb-2 border-b border-slate-800">
+                <NotificationCenter />
+                <NotificationToggle />
+              </div>
+            )}
             {navLinks.map((item) =>
               item.type === 'button' ? (
                 <button
